@@ -1,0 +1,230 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.typeExpressionParser = exports.TypeExpressionParser = void 0;
+const ts = __importStar(require("typescript"));
+const generic_expression_node_1 = require("../ast/generic-expression-node");
+const identifier_node_1 = require("../ast/identifier-node");
+const union_expression_node_1 = require("../ast/union-expression-node");
+const literal_node_1 = require("../ast/literal-node");
+const raw_expression_node_1 = require("../ast/raw-expression-node");
+/**
+ * Parses a TypeScript type expression string into kysely-codegen AST nodes.
+ * This properly handles all TypeScript syntax including generics, unions,
+ * intersections, and complex nested types.
+ */
+class TypeExpressionParser {
+    /**
+     * Parse a TypeScript type expression string into AST nodes
+     * @param typeExpression - The type expression string (e.g., "JSONColumnType<CustomType>")
+     * @returns The parsed AST node, or RawExpressionNode if parsing fails
+     */
+    parse(typeExpression) {
+        // Handle empty string edge case
+        if (!typeExpression.trim()) {
+            return new raw_expression_node_1.RawExpressionNode(typeExpression);
+        }
+        try {
+            // Wrap the type in a type alias to make it a valid TypeScript statement
+            const sourceText = `type __T = ${typeExpression};`;
+            // Create a TypeScript source file
+            this.sourceFile = ts.createSourceFile('temp.ts', sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+            // Find the type alias declaration
+            const typeAlias = this.sourceFile.statements.find((stmt) => ts.isTypeAliasDeclaration(stmt));
+            if (!typeAlias) {
+                return new raw_expression_node_1.RawExpressionNode(typeExpression);
+            }
+            // Convert the TypeScript AST to kysely-codegen AST
+            return this.convertTypeNode(typeAlias.type);
+        }
+        catch (error) {
+            // If parsing fails for any reason, fall back to RawExpressionNode
+            console.warn(`Failed to parse type expression: ${typeExpression}`, error);
+            return new raw_expression_node_1.RawExpressionNode(typeExpression);
+        }
+    }
+    /**
+     * Extract all type identifiers from a type expression
+     * This is used for import collection
+     */
+    extractTypeIdentifiers(typeExpression) {
+        // Handle empty string edge case
+        if (!typeExpression.trim()) {
+            return [];
+        }
+        try {
+            const sourceText = `type __T = ${typeExpression};`;
+            this.sourceFile = ts.createSourceFile('temp.ts', sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+            const typeAlias = this.sourceFile.statements.find((stmt) => ts.isTypeAliasDeclaration(stmt));
+            if (!typeAlias) {
+                return [];
+            }
+            const identifiers = new Set();
+            this.collectTypeReferences(typeAlias.type, identifiers);
+            return Array.from(identifiers);
+        }
+        catch {
+            return [];
+        }
+    }
+    collectTypeReferences(node, identifiers) {
+        if (ts.isTypeReferenceNode(node)) {
+            const typeName = node.typeName.getText(this.sourceFile);
+            identifiers.add(typeName);
+            // Also collect type arguments
+            if (node.typeArguments) {
+                for (const arg of node.typeArguments) {
+                    this.collectTypeReferences(arg, identifiers);
+                }
+            }
+        }
+        else if (ts.isUnionTypeNode(node)) {
+            for (const type of node.types) {
+                this.collectTypeReferences(type, identifiers);
+            }
+        }
+        else if (ts.isIntersectionTypeNode(node)) {
+            for (const type of node.types) {
+                this.collectTypeReferences(type, identifiers);
+            }
+        }
+        else if (ts.isArrayTypeNode(node)) {
+            this.collectTypeReferences(node.elementType, identifiers);
+        }
+        else if (ts.isTupleTypeNode(node)) {
+            for (const element of node.elements) {
+                if (ts.isNamedTupleMember(element)) {
+                    this.collectTypeReferences(element.type, identifiers);
+                }
+                else {
+                    this.collectTypeReferences(element, identifiers);
+                }
+            }
+        }
+        else if (ts.isConditionalTypeNode(node)) {
+            this.collectTypeReferences(node.checkType, identifiers);
+            this.collectTypeReferences(node.extendsType, identifiers);
+            this.collectTypeReferences(node.trueType, identifiers);
+            this.collectTypeReferences(node.falseType, identifiers);
+        }
+        else if (ts.isMappedTypeNode(node)) {
+            if (node.type) {
+                this.collectTypeReferences(node.type, identifiers);
+            }
+        }
+        else if (ts.isIndexedAccessTypeNode(node)) {
+            this.collectTypeReferences(node.objectType, identifiers);
+            this.collectTypeReferences(node.indexType, identifiers);
+        }
+        else if (ts.isParenthesizedTypeNode(node)) {
+            this.collectTypeReferences(node.type, identifiers);
+        }
+        // Note: We don't collect from literal types, keyword types, etc.
+    }
+    convertTypeNode(node) {
+        // For complex types (arrays, intersections, object types), preserve the original syntax
+        // by using RawExpressionNode. This maintains output fidelity.
+        if (ts.isArrayTypeNode(node) ||
+            ts.isIntersectionTypeNode(node) ||
+            ts.isTypeLiteralNode(node)) {
+            const typeText = node.getText(this.sourceFile);
+            return new raw_expression_node_1.RawExpressionNode(typeText);
+        }
+        if (ts.isTypeReferenceNode(node)) {
+            const typeName = node.typeName.getText(this.sourceFile);
+            if (node.typeArguments && node.typeArguments.length > 0) {
+                // Generic type like JSONColumnType<CustomType>
+                const args = node.typeArguments.map((arg) => this.convertTypeNode(arg));
+                return new generic_expression_node_1.GenericExpressionNode(typeName, args);
+            }
+            // Simple identifier
+            return new identifier_node_1.IdentifierNode(typeName);
+        }
+        else if (ts.isUnionTypeNode(node)) {
+            // Union type like A | B | C
+            const types = node.types.map((type) => this.convertTypeNode(type));
+            return types.length === 1 ? types[0] : new union_expression_node_1.UnionExpressionNode(types);
+        }
+        else if (ts.isLiteralTypeNode(node)) {
+            // String literal type like "active" | "inactive"
+            if (ts.isStringLiteral(node.literal)) {
+                return new literal_node_1.LiteralNode(node.literal.text);
+            }
+            else if (node.literal.kind === ts.SyntaxKind.NullKeyword) {
+                return new identifier_node_1.IdentifierNode('null');
+            }
+            else if (node.literal.kind === ts.SyntaxKind.TrueKeyword) {
+                return new identifier_node_1.IdentifierNode('true');
+            }
+            else if (node.literal.kind === ts.SyntaxKind.FalseKeyword) {
+                return new identifier_node_1.IdentifierNode('false');
+            }
+            else if (ts.isNumericLiteral(node.literal)) {
+                return new literal_node_1.LiteralNode(Number(node.literal.text));
+            }
+        }
+        else if (node.kind === ts.SyntaxKind.StringKeyword) {
+            return new identifier_node_1.IdentifierNode('string');
+        }
+        else if (node.kind === ts.SyntaxKind.NumberKeyword) {
+            return new identifier_node_1.IdentifierNode('number');
+        }
+        else if (node.kind === ts.SyntaxKind.BooleanKeyword) {
+            return new identifier_node_1.IdentifierNode('boolean');
+        }
+        else if (node.kind === ts.SyntaxKind.NullKeyword) {
+            return new identifier_node_1.IdentifierNode('null');
+        }
+        else if (node.kind === ts.SyntaxKind.UndefinedKeyword) {
+            return new identifier_node_1.IdentifierNode('undefined');
+        }
+        else if (node.kind === ts.SyntaxKind.NeverKeyword) {
+            return new identifier_node_1.IdentifierNode('never');
+        }
+        else if (node.kind === ts.SyntaxKind.AnyKeyword) {
+            return new identifier_node_1.IdentifierNode('any');
+        }
+        else if (node.kind === ts.SyntaxKind.UnknownKeyword) {
+            return new identifier_node_1.IdentifierNode('unknown');
+        }
+        // For any other complex types, fall back to raw expression
+        const typeText = node.getText(this.sourceFile);
+        return new raw_expression_node_1.RawExpressionNode(typeText);
+    }
+}
+exports.TypeExpressionParser = TypeExpressionParser;
+// Singleton instance for convenience
+exports.typeExpressionParser = new TypeExpressionParser();
+//# sourceMappingURL=type-expression-parser.js.map
